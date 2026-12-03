@@ -2,6 +2,7 @@
 publisher and link are kept so every claim can be traced. No official regulatory feeds (see docs/data-providers.md)."""
 import hashlib
 import logging
+import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -14,6 +15,19 @@ import httpx
 log = logging.getLogger(__name__)
 COOLDOWN_S = 15 * 60  # ponytail: global cooldown after repeated 429s; per-market if one locale gets throttled alone
 _blocked_until = 0.0
+MIN_GAP_S = 3.0  # ponytail: one request per 3s across all market threads; per-host token bucket if 429s persist
+_gate = threading.Lock()
+_last_req = 0.0
+
+
+def _throttle() -> None:
+    """Market scans run in parallel scheduler threads; serialise and space out hits to news.google.com."""
+    global _last_req
+    with _gate:
+        wait = _last_req + MIN_GAP_S - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+        _last_req = time.monotonic()
 
 
 @dataclass
@@ -37,6 +51,7 @@ def fetch_news(name: str, symbol: str, market: str, limit: int = 10, client: htt
         raise RuntimeError("news fetch skipped: Google News rate limit cooldown")
     err: Exception | None = None
     for attempt in range(3):  # retry transient network errors (e.g. TLS handshake timeouts) and 429s with longer waits
+        _throttle()
         try:
             r = (client or httpx).get(url, timeout=httpx.Timeout(20, connect=10), follow_redirects=True, headers={"User-Agent": "opportunity-radar/0.1"})
             r.raise_for_status()

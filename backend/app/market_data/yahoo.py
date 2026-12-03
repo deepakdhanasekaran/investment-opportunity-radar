@@ -5,6 +5,7 @@ import time
 from datetime import datetime, timezone
 
 import yfinance as yf
+import yfinance.shared as yf_shared
 
 from .base import Bar, Fundamentals, ProviderError, Quote
 
@@ -30,6 +31,15 @@ def _retry(fn, tries: int = 3, base: float = 1.0):
             if i == tries - 1:
                 raise ProviderError(f"yahoo: {e}") from e
             time.sleep(base * 2**i)
+
+
+def _download(symbols: list[str], **kw):
+    """yf.download swallows errors (rate limits included) and returns NaN columns; surface an all-empty batch as a failure."""
+    df = yf.download(symbols, group_by="ticker", progress=False, threads=True, auto_adjust=True, multi_level_index=True, **kw)
+    if df is None or df.empty or df.xs("Close", axis=1, level=1).isna().all().all():
+        errs = dict(yf_shared._ERRORS)
+        raise ProviderError(f"yahoo returned no data for {len(symbols)} symbols: {next(iter(errs.values()), 'no error given')}")
+    return df
 
 
 class YahooProvider:
@@ -59,8 +69,7 @@ class YahooProvider:
         out: dict[str, Quote] = {}
         if not symbols:
             return out
-        df = _retry(lambda: yf.download(symbols, period="1d", interval="1m", group_by="ticker", progress=False,
-                                        threads=True, auto_adjust=True, multi_level_index=True))
+        df = _retry(lambda: _download(symbols, period="1d", interval="1m"))
         now = datetime.now(timezone.utc)
         for sym in symbols:
             try:
@@ -77,8 +86,7 @@ class YahooProvider:
         out: dict[str, list[Bar]] = {}
         if not symbols:
             return out
-        df = _retry(lambda: yf.download(symbols, period=f"{days}d", interval="1d", group_by="ticker", progress=False,
-                                        threads=True, auto_adjust=True, multi_level_index=True))
+        df = _retry(lambda: _download(symbols, period=f"{days}d", interval="1d"))
         for sym in symbols:
             try:
                 sub = df[sym].dropna(subset=["Close"])

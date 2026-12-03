@@ -8,6 +8,7 @@ def test_429_backs_off_then_cools_down(monkeypatch):
     sleeps, calls = [], []
     monkeypatch.setattr(fetch.time, "sleep", sleeps.append)
     monkeypatch.setattr(fetch, "_blocked_until", 0.0)
+    monkeypatch.setattr(fetch, "MIN_GAP_S", 0)
 
     def handler(req):
         calls.append(req)
@@ -29,3 +30,14 @@ def test_404_not_retried(monkeypatch):
     with pytest.raises(RuntimeError):
         fetch.fetch_news("X", "X", "US", client=c)
     assert len(calls) == 1
+
+
+def test_requests_are_spaced(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(fetch.time, "sleep", sleeps.append)
+    monkeypatch.setattr(fetch, "_blocked_until", 0.0)
+    monkeypatch.setattr(fetch, "_last_req", 0.0)
+    c = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, text="<rss/>")))
+    fetch.fetch_news("A", "A", "US", client=c)
+    fetch.fetch_news("B", "B", "US", client=c)
+    assert sleeps and 0 < sleeps[-1] <= fetch.MIN_GAP_S

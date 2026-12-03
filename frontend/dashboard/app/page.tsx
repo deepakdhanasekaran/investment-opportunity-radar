@@ -22,11 +22,11 @@ export default async function Overview() {
           {!o.top.length && <tr><td colSpan={5} className="mute py-6 text-center">No candidates right now.</td></tr>}</tbody></table></div></section>
       <section><h2 className="mb-2">Data providers</h2>
         <div className="panel overflow-x-auto"><table className="w-full text-sm"><tbody>
-          {o.providers.map((p: any) => <tr key={p.provider}><td className="font-medium">{p.provider}</td><td>{p.status === "failing" ? <span className="down">Failing ({p.consecutive_failures} in a row)</span> : p.status === "degraded" ? <span className="warn">Degraded ({p.failures} failed of {p.successes + p.failures} calls)</span> : <span className="up">Healthy</span>}</td><td className="mute" suppressHydrationWarning>Last ok {p.last_success ? when(p.last_success) : "never"}</td><td className="mute whitespace-normal min-w-64">{p.last_error}</td></tr>)}
+          {o.providers.map((p: any) => <tr key={p.provider}><td className="font-medium">{p.provider}</td><td>{p.status === "failing" ? <span className="down">Failing ({p.consecutive_failures} in a row)</span> : p.status === "degraded" ? <span className="warn">Degraded ({p.failures} failed of {p.successes + p.failures} calls)</span> : <span className="up">Healthy</span>}</td><td className="mute" suppressHydrationWarning>Last ok {p.last_success ? when(p.last_success) : "never"}</td><td className="mute whitespace-normal min-w-64" suppressHydrationWarning>{p.last_error && <>Last error {when(p.last_failure)}: {p.last_error}</>}</td></tr>)}
           {!o.providers.length && <tr><td className="mute py-6 text-center">No provider calls yet.</td></tr>}</tbody></table></div></section>
       <section><h2 className="mb-2">Recent alerts</h2>
         <div className="panel overflow-x-auto"><table className="w-full text-sm"><tbody>
-          {o.alerts.map((a: any, i: number) => <tr key={i}><td className="mute" suppressHydrationWarning>{when(a.at)}</td><td>{a.kind}</td><td className="mute">{a.status}</td><td className="whitespace-normal min-w-64">{a.message.split("\n")[0]}</td></tr>)}
+          {o.alerts.map((a: any, i: number) => <tr key={i}><td className="mute" suppressHydrationWarning>{when(a.at)}</td><td>{a.kind}</td><td className="mute">{a.status}</td><td className="whitespace-normal min-w-64">{a.message.replace(/^SYSTEM ALERT\s*/, "").split("\n")[0]}</td></tr>)}
           {!o.alerts.length && <tr><td className="mute py-6 text-center">No alerts sent yet.</td></tr>}</tbody></table></div></section>
     </>
   );
