@@ -11,6 +11,21 @@ from app.database.models import Analysis, BacktestResult
 from app.market_data.symbols import MARKETS
 
 HOLDS = (5, 20, 60, 120)
+CONFIRM_WINDOW = 15  # shadow entry: trading days to wait for the price to close back above its 20-day average
+CONFIRM_LABEL = f"Close back above 20-day average within {CONFIRM_WINDOW} days"
+
+
+def confirmed_entry(b, s0: int) -> dict:
+    """Shadow entry, tracked next to the alert-price entry and never alerted on: buy at the first close above the
+    prior 20-day average, so a stock that is still falling is skipped. Exits use the same rules, from that bar."""
+    for j in range(s0, min(s0 + CONFIRM_WINDOW, len(b))):
+        if j >= 20 and b[j].close > sum(x.close for x in b[j - 20:j]) / 20:
+            px, ex = b[j].close, {}
+            for rule in RULES:
+                xi, why = simulate(b, j + 1, px, rule)
+                ex[rule] = {"ret": b[-1].close / px - 1, "open": True} if xi is None else {"ret": b[xi].close / px - 1, "days": xi - j, "reason": why}
+            return {"status": "entered", "at": b[j].ts.isoformat(), "entry": px, "exits": ex}
+    return {"status": "waiting" if s0 + CONFIRM_WINDOW > len(b) else "skipped"}
 
 
 def evaluate(s: Session, provider, now: datetime | None = None) -> dict:
@@ -61,7 +76,8 @@ def evaluate(s: Session, provider, now: datetime | None = None) -> dict:
                    "unrealized_pct": last / entry_px - 1, "unrealized": stake * (last / entry_px - 1),
                    "targets": {"hi20": max(x.close for x in b[-20:]), "ma50": sum(x.close for x in b[-50:]) / len(b[-50:]),
                                "trail8": max(entry_px, *(x.close for x in b[s0:])) * 0.92}}
-        rows.append({"position": pos, "currency": sec.currency, "stake": stake, "symbol": sec.symbol, "name": sec.name, "at": d0.isoformat(), "strategies": [x["name"] for x in a.report["facts"]["strategies"]], "outcomes": out, "exits": ex})
+        conf = confirmed_entry(b, s0) if s0 is not None else {"status": "waiting"}
+        rows.append({"confirmed": conf, "position": pos, "currency": sec.currency, "stake": stake, "symbol": sec.symbol, "name": sec.name, "at": d0.isoformat(), "strategies": [x["name"] for x in a.report["facts"]["strategies"]], "outcomes": out, "exits": ex})
     summary = {}
     for h in HOLDS:
         xs = [r["outcomes"][str(h)] for r in rows if str(h) in r["outcomes"]]
@@ -69,20 +85,46 @@ def evaluate(s: Session, provider, now: datetime | None = None) -> dict:
             summary[str(h)] = {"n": len(xs), "win_rate": sum(x["ret"] > 0 for x in xs) / len(xs),
                                "mean_return": sum(x["ret"] for x in xs) / len(xs), "mean_excess": sum(x["excess"] for x in xs) / len(xs),
                                "false_positive_rate": sum(x["excess"] < 0 for x in xs) / len(xs)}
+    def by_ccy(pairs):  # stakes are in each market's own currency: never add them together
+        out: dict[str, float] = {}
+        for ccy, v in pairs:
+            out[ccy] = out.get(ccy, 0.0) + v
+        return out
+
     by_exit = {}
     for rule in RULES:
-        xs = [r["exits"][rule] for r in rows if rule in r["exits"]]
+        closed = [r for r in rows if rule in r["exits"]]
+        xs = [r["exits"][rule] for r in closed]
         by_exit[rule] = {"label": RULES[rule], "n": len(xs), "still_open": len(rows) - len(xs)}
         if xs:
             by_exit[rule].update(win_rate=sum(x["ret"] > 0 for x in xs) / len(xs), mean_return=sum(x["ret"] for x in xs) / len(xs),
-                                 mean_excess=sum(x["excess"] for x in xs) / len(xs), mean_days=sum(x["days"] for x in xs) / len(xs), total_pnl=sum(x["pnl"] for x in xs),
+                                 mean_excess=sum(x["excess"] for x in xs) / len(xs), mean_days=sum(x["days"] for x in xs) / len(xs),
+                                 pnl_by_currency=by_ccy((r["currency"], r["exits"][rule]["pnl"]) for r in closed),
                                  cap_exit_share=sum(x["reason"] == "cap" for x in xs) / len(xs))
+        # whole book: closed trades at their exit, open trades marked at the last close
+        book = [(r["currency"], r["exits"][rule]["ret"], r["stake"]) if rule in r["exits"] else (r["currency"], r["position"]["unrealized_pct"], r["stake"])
+                for r in rows if rule in r["exits"] or r["position"]]
+        if book:
+            by_exit[rule]["book"] = {"n": len(book), "mean_return": sum(x[1] for x in book) / len(book), "win_rate": sum(x[1] > 0 for x in book) / len(book),
+                                     "pnl_by_currency": by_ccy((c, st * v) for c, v, st in book)}
     strat = {}
     for r in rows:
         for st in set(r["strategies"]):
             if "20" in r["outcomes"]:
                 strat.setdefault(st, []).append(r["outcomes"]["20"]["excess"])
-    result = {"as_of": now.isoformat(), "tracked_green": len(rows), "by_holding": summary, "by_exit_rule": by_exit, "open_positions": [r for r in rows if r["position"] and any(k not in r["exits"] for k in RULES)],
+    ent = [r for r in rows if r["confirmed"]["status"] == "entered"]
+    shadow = {"label": CONFIRM_LABEL, "entered": len(ent), "skipped": sum(r["confirmed"]["status"] == "skipped" for r in rows),
+              "waiting": sum(r["confirmed"]["status"] == "waiting" for r in rows), "by_exit_rule": {}}
+    for rule in RULES:
+        xs = [(r["currency"], r["stake"], r["confirmed"]["exits"][rule]) for r in ent]
+        closed = [x for _, _, x in xs if not x.get("open")]
+        d = shadow["by_exit_rule"][rule] = {"label": RULES[rule], "n": len(closed), "still_open": len(xs) - len(closed)}
+        if closed:
+            d.update(win_rate=sum(x["ret"] > 0 for x in closed) / len(closed), mean_return=sum(x["ret"] for x in closed) / len(closed))
+        if xs:
+            d["book"] = {"n": len(xs), "mean_return": sum(x["ret"] for _, _, x in xs) / len(xs), "win_rate": sum(x["ret"] > 0 for _, _, x in xs) / len(xs),
+                         "pnl_by_currency": by_ccy((c, st * x["ret"]) for c, st, x in xs)}
+    result = {"confirmed_entry": shadow, "as_of": now.isoformat(), "tracked_green": len(rows), "by_holding": summary, "by_exit_rule": by_exit, "open_positions": [r for r in rows if r["position"] and any(k not in r["exits"] for k in RULES)],
               "by_strategy_20d_mean_excess": {k: sum(v) / len(v) for k, v in strat.items()}, "rows": rows,
               "note": "Entry = analysed price (no costs/slippage). 'false positive' = underperformed the market index over the holding period. Small samples are not statistically meaningful."}
     s.add(BacktestResult(kind="paper", params={}, result=result))

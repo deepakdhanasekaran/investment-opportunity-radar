@@ -4,6 +4,8 @@ const P = (v: number | null | undefined) => <span className={tone(v)}>{v == null
 const T = ({ head, children }: { head: string[]; children: React.ReactNode }) => (
   <div className="overflow-x-auto -mx-4 px-4"><table className="text-sm w-full"><thead><tr>{head.map((h, i) => <th key={h} className={i ? "n" : "pl-0"}>{h}</th>)}</tr></thead><tbody>{children}</tbody></table></div>
 );
+// P/L stays in each market's currency (stakes: SE in SEK, US in USD, IN in INR), one line per currency
+const C = (m?: Record<string, number>) => m && Object.keys(m).length ? <>{Object.entries(m).map(([c, v]) => <div key={c} className={tone(v)}>{v >= 0 ? "+" : ""}{v.toFixed(0)} {c}</div>)}</> : "–";
 const Empty = ({ n, children }: { n: number; children: React.ReactNode }) => <tr><td colSpan={n} className="mute pl-0 py-4">{children}</td></tr>;
 
 export default async function Page() {
@@ -21,8 +23,15 @@ export default async function Page() {
               <td className="n">{r.position.targets.hi20.toFixed(2)}</td><td className="n">{r.position.targets.ma50.toFixed(2)}</td><td className="n">{r.position.targets.trail8.toFixed(2)}</td></tr>)}
             {!open.length && <Empty n={8}>No open positions.</Empty>}</T></div>
         <div><h3 className="mb-1">Exit rules <span className="mute font-normal">· max hold 60 days</span></h3>
-          <T head={["Rule", "Closed", "Open", "Win rate", "Mean return", "Mean excess", "Avg days", "P/L (closed)", "Hit 60d cap"]}>
-            {Object.entries<any>(p?.by_exit_rule ?? {}).map(([k, x]) => <tr key={k}><td className="pl-0">{x.label}</td><td className="n">{x.n}</td><td className="n">{x.still_open}</td><td className="n">{x.n ? `${(x.win_rate * 100).toFixed(0)}%` : "–"}</td><td className="n">{P(x.n ? x.mean_return : null)}</td><td className="n">{P(x.n ? x.mean_excess : null)}</td><td className="n">{x.n ? x.mean_days.toFixed(0) : "–"}</td><td className={`n ${tone(x.n ? x.total_pnl : null)}`}>{x.n ? x.total_pnl.toFixed(0) : "–"}</td><td className="n">{x.n ? `${(x.cap_exit_share * 100).toFixed(0)}%` : "–"}</td></tr>)}</T></div>
+          <p className="text-sm mute mb-1 max-w-[75ch]">"Closed" counts only trades the rule has exited. "All picks now" counts every pick: closed trades at their exit, open trades at today's price.</p>
+          <T head={["Rule", "Closed", "Open", "Win rate", "Mean return", "Mean excess", "Avg days", "P/L (closed)", "Hit 60d cap", "All picks now: mean", "Win rate", "P/L"]}>
+            {Object.entries<any>(p?.by_exit_rule ?? {}).map(([k, x]) => <tr key={k}><td className="pl-0">{x.label}</td><td className="n">{x.n}</td><td className="n">{x.still_open}</td><td className="n">{x.n ? `${(x.win_rate * 100).toFixed(0)}%` : "–"}</td><td className="n">{P(x.n ? x.mean_return : null)}</td><td className="n">{P(x.n ? x.mean_excess : null)}</td><td className="n">{x.n ? x.mean_days.toFixed(0) : "–"}</td><td className="n whitespace-nowrap">{C(x.pnl_by_currency)}</td><td className="n">{x.n ? `${(x.cap_exit_share * 100).toFixed(0)}%` : "–"}</td>
+              <td className="n">{P(x.book?.mean_return)}</td><td className="n">{x.book ? `${(x.book.win_rate * 100).toFixed(0)}%` : "–"}</td><td className="n whitespace-nowrap">{C(x.book?.pnl_by_currency)}</td></tr>)}</T></div>
+        {p?.confirmed_entry && <div><h3 className="mb-1">Shadow entry <span className="mute font-normal">· {p.confirmed_entry.label}</span></h3>
+          <p className="text-sm mute mb-1 max-w-[75ch]">Tracked only, never alerted on. Same GREEN picks, but bought on the first close back above the 20-day average instead of at the alert price. Picks still falling after the window are skipped. Entered {p.confirmed_entry.entered} · skipped {p.confirmed_entry.skipped} · waiting {p.confirmed_entry.waiting}. Compare with "All picks now" above.</p>
+          <T head={["Rule", "Closed", "Open", "Win rate", "Mean return", "All picks now: mean", "Win rate", "P/L"]}>
+            {Object.entries<any>(p.confirmed_entry.by_exit_rule).map(([k, x]) => <tr key={k}><td className="pl-0">{x.label}</td><td className="n">{x.n}</td><td className="n">{x.still_open}</td><td className="n">{x.n ? `${(x.win_rate * 100).toFixed(0)}%` : "–"}</td><td className="n">{P(x.n ? x.mean_return : null)}</td>
+              <td className="n">{P(x.book?.mean_return)}</td><td className="n">{x.book ? `${(x.book.win_rate * 100).toFixed(0)}%` : "–"}</td><td className="n whitespace-nowrap">{C(x.book?.pnl_by_currency)}</td></tr>)}</T></div>}
         <div><h3 className="mb-1">Fixed holding periods</h3>
           <T head={["Days", "n", "Win rate", "Mean return", "Mean excess vs index", "False-positive rate"]}>
             {holds.map(([h, x]) => <tr key={h}><td className="pl-0">{h}</td><td className="n">{x.n}</td><td className="n">{(x.win_rate * 100).toFixed(0)}%</td><td className="n">{P(x.mean_return)}</td><td className="n">{P(x.mean_excess)}</td><td className="n">{(x.false_positive_rate * 100).toFixed(0)}%</td></tr>)}

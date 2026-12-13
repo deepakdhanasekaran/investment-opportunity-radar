@@ -174,6 +174,9 @@ def test_paper_evaluation_measures_outcomes_vs_benchmark(db):
     assert r["tracked_green"] == 1  # YELLOW is not tracked
     assert {"5", "20", "60"} <= set(r["by_holding"]) and "120" not in r["by_holding"]  # not enough elapsed days for 120
     assert "false_positive_rate" in r["by_holding"]["20"] and paper_report(db)["tracked_green"] == 1
+    book = r["by_exit_rule"]["trail8"]["book"]  # every pick counted, P/L kept in the market's own currency
+    assert book["n"] == 1 and set(book["pnl_by_currency"]) == {"SEK"} and "total_pnl" not in r["by_exit_rule"]["trail8"]
+    assert r["confirmed_entry"]["entered"] + r["confirmed_entry"]["skipped"] + r["confirmed_entry"]["waiting"] == 1
 
 
 def test_exit_rules():
@@ -188,3 +191,15 @@ def test_exit_rules():
     assert simulate(mk([100] * 30 + [90, 80]), 30, 90, "trail8") == (31, "signal")  # 80 <= 90*0.92
     assert simulate(mk([100] * 100), 30, 100, "trail8")[1] == "cap"
     assert simulate(mk([100] * 40), 30, 100, "trail8") == (None, "open")
+
+
+def test_confirmed_entry_skips_falling_and_enters_on_recovery():
+    from app.backtesting.paper import CONFIRM_WINDOW, confirmed_entry
+    def mk(cs):
+        return [Bar(NOW + timedelta(days=i), c, c, c, c, 1) for i, c in enumerate(cs)]
+    falling = mk([100 - i for i in range(60)])
+    assert confirmed_entry(falling, 30)["status"] == "skipped"  # never closes above its 20-day average
+    assert confirmed_entry(falling, 60 - CONFIRM_WINDOW + 1)["status"] == "waiting"  # window not over yet
+    recovering = mk([100 - i for i in range(30)] + [71 + 3 * i for i in range(30)])
+    c = confirmed_entry(recovering, 25)
+    assert c["status"] == "entered" and c["entry"] > recovering[25].close and set(c["exits"]) == {"hi20", "ma50", "trail8"}
