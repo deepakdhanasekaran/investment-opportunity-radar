@@ -141,3 +141,21 @@ def test_ntfy_only_delivery_with_token_and_priority(db, settings):
     req = route.calls.last.request
     assert ok.status == "sent" and ok.channel == "ntfy"
     assert req.headers["Priority"] == "5" and req.headers["Authorization"] == "Bearer tk_x" and req.content == b"SYSTEM ALERT"
+
+
+def test_failed_alerts_are_resent_as_one_digest_when_network_returns(db, settings):
+    from app.notifications.alerts import resend_failed
+    s = settings.model_copy(update={"telegram_bot_token": "", "telegram_chat_id": "", "ntfy_url": "https://ntfy.example/radar"})
+    with respx.mock() as m:
+        m.post("https://ntfy.example/radar").mock(side_effect=httpx.ConnectError("dns"))
+        a = send_alert(db, s, kind="system", severity="critical", dedupe_key="o1", text="SYSTEM ALERT\n\nSE scan degraded", now=NOW, sleep=lambda _: None)
+        b = send_alert(db, s, kind="system", severity="critical", dedupe_key="o2", text="SYSTEM ALERT\n\nUS scan degraded", now=NOW, sleep=lambda _: None)
+        assert a.status == b.status == "failed"
+        assert resend_failed(db, s, now=NOW + timedelta(minutes=10), sleep=lambda _: None) == 0 and a.status == "failed"  # still offline
+    with respx.mock() as m:
+        route = m.post("https://ntfy.example/radar").mock(return_value=httpx.Response(200))
+        assert resend_failed(db, s, now=NOW + timedelta(minutes=20)) == 2
+        assert resend_failed(db, s, now=NOW + timedelta(minutes=30)) == 0  # nothing left: not sent twice
+    body = route.calls.last.request.content.decode()
+    assert route.call_count == 1 and "SE scan degraded" in body and "US scan degraded" in body
+    assert a.status == b.status == "sent" and a.channel == "ntfy"

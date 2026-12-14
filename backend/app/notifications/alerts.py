@@ -66,3 +66,30 @@ def alert_for_analysis(s: Session, st: Settings, sec: Security, prev: Analysis |
 
 def system_alert(s: Session, st: Settings, key: str, message: str, **kw) -> Alert:
     return send_alert(s, st, kind="system", severity="critical", dedupe_key=f"system:{key}", text=f"SYSTEM ALERT\n\n{message}", **kw)
+
+
+def resend_failed(s: Session, st: Settings, now: datetime | None = None, window_hours: int = 24, **kw) -> int:
+    """Alerts that failed (typically: no network) are otherwise never retried. Bundle the recent ones into ONE delayed
+    message so an outage is still reported once the connection is back. Returns how many were delivered."""
+    now = now or datetime.now(timezone.utc)
+    failed = s.scalars(select(Alert).where(Alert.status == "failed", Alert.created_at >= now - timedelta(hours=window_hours))
+                       .order_by(Alert.created_at)).all()
+    if not failed:
+        return 0
+
+    def gist(a: Alert) -> str:
+        lines = [x.strip() for x in a.message.splitlines() if x.strip() and x.strip() not in ("SYSTEM ALERT", "INVESTMENT OPPORTUNITY")]
+        return f"{a.created_at:%d %b %H:%M} UTC: {(lines or [a.kind])[0][:150]}"
+
+    text = (f"DELAYED ALERTS\n\n{len(failed)} alert(s) could not be delivered when they fired:\n\n" + "\n".join(gist(a) for a in failed[:20])
+            + (f"\n...and {len(failed) - 20} more" if len(failed) > 20 else ""))
+    sev = "critical" if any(a.kind == "system" for a in failed) else "info"
+    ok, attempts, err = deliver(st, text, sev, st.alerts.retries, **kw)
+    for a in failed:
+        a.attempts += attempts
+        if ok:
+            a.status, a.channel, a.last_error = "sent", ",".join(ok), "delivered late in a digest"
+        else:
+            a.last_error = err
+    s.flush()
+    return len(failed) if ok else 0

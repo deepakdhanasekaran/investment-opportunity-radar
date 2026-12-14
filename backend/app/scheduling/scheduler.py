@@ -13,7 +13,7 @@ from app.core.runtime import effective_settings
 from app.database.session import session_scope
 from app.market_data.calendars import is_open
 from app.market_data.yahoo import YahooProvider
-from app.notifications.alerts import system_alert
+from app.notifications.alerts import resend_failed, system_alert
 from app.scanner.scan import run_scan
 
 log = logging.getLogger("scheduler")
@@ -47,6 +47,14 @@ def paper_job(provider=None):
         log.exception("paper evaluation failed")
 
 
+def resend_job():
+    try:
+        with session_scope() as s:
+            resend_failed(s, effective_settings(s))
+    except Exception:
+        log.exception("resending failed alerts failed")
+
+
 def heartbeat() -> None:
     HEARTBEAT.write_text(datetime.now(timezone.utc).isoformat())
 
@@ -58,6 +66,7 @@ def build() -> BlockingScheduler:
         # offset SE/US a little so the two never start in the same second
         sch.add_job(scan_job, "interval", minutes=st.scan.interval_minutes, args=[mk], id=f"scan-{mk}", next_run_time=datetime.now(timezone.utc))
     sch.add_job(paper_job, "cron", minute=35, id="paper-eval")  # hourly so a new GREEN shows as an open position within the hour
+    sch.add_job(resend_job, "interval", minutes=10, id="resend-failed")  # delivers alerts that failed during a network outage
     sch.add_job(heartbeat, "interval", seconds=30, id="heartbeat", next_run_time=datetime.now(timezone.utc))
     return sch
 
